@@ -1,0 +1,19 @@
+{
+  "key": "REPLACE_WITH_RANDOM_KEY",
+  "port": 8765,
+  "blender": "blender",
+  "ffmpeg": "ffmpeg",
+  "ffprobe": "ffprobe",
+  "espeak": "espeak-ng",
+  "story_mode": "library",
+  "ollama_model": "qwen2.5:1.5b",
+  "render_width": 540,
+  "render_height": 960,
+  "render_fps": 8,
+  "scene_seconds": 6,
+  "render_engine": "BLENDER_WORKBENCH",
+  "auto_upload": false,
+  "channel_id": "",
+  "made_for_kids": false,
+  "synthetic_realistic": false
+}
