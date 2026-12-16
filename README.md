@@ -25,6 +25,12 @@ The project combines workflow automation, generative AI, Python backend developm
 - Optional private YouTube video upload
 - Google OAuth 2.0 integration
 - Duplicate upload prevention
+  
+ ## n8n Workflow Preview
+
+![n8n Automation Workflow](workflow.png)
+
+
 
 ## System Architecture
 
