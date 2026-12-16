@@ -1,5 +1,5 @@
 """Local cartoon service; run from any directory. No paid endpoints."""
-import argparse, hmac, json, math, re, secrets, shutil, struct, subprocess, threading, uuid, wave
+import argparse, asyncio, array, sys, hmac, json, math, re, secrets, shutil, struct, subprocess, threading, uuid, wave
 from pathlib import Path
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,7 +15,12 @@ def save(p,data):
     tmp=p.with_suffix(".tmp")
     tmp.write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding="utf-8")
     tmp.replace(p)
-def cfg():return read(CONFIG)
+def cfg():
+    defaults=read(ROOT/"config.example.json")
+    defaults.update(read(CONFIG))
+    if not isinstance(defaults["key"],str) or len(defaults["key"])<24 or defaults["key"].startswith("REPLACE_"):
+        raise ValueError("Configure a strong private key using factory.py init")
+    return defaults
 def init():
     if CONFIG.exists():raise RuntimeError("config.json already exists; refusing to overwrite")
     c=read(ROOT/"config.example.json");c["key"]=secrets.token_urlsafe(32);save(CONFIG,c)
@@ -64,24 +69,58 @@ def silent(path,duration):
     with wave.open(str(path),"wb") as w:w.setparams((1,2,24000,0,"NONE","not compressed"));w.writeframes(b"\0\0"*int(duration*24000))
 def ass_time(t):
     cs=round(t*100);return f"{cs//360000}:{cs//6000%60:02}:{cs//100%60:02}.{cs%100:02}"
-def render(c,smoke=False):
-    for k in ("blender","ffmpeg","ffprobe")+(("espeak",) if not smoke else ()):
+def speech(c,scene,raw,line,log):
+    mode=c.get("tts_mode","edge")
+    if mode=="edge":
+        try:
+            import edge_tts
+        except ImportError as ex:
+            raise RuntimeError("Install edge-tts from requirements.txt") from ex
+        mp3=raw.with_suffix(".mp3")
+        speaker=scene["speaker"]
+        async def synth():
+            voice=c.get("voice_"+speaker.lower(),"hi-IN-MadhurNeural")
+            pitch="+12Hz" if speaker=="Aman" else "-12Hz"
+            rate="+5%" if speaker=="Aman" else "-5%"
+            await asyncio.wait_for(edge_tts.Communicate(scene["line"],voice,rate=rate,pitch=pitch).save(str(mp3)),timeout=90)
+        asyncio.run(synth())
+        run([c["ffmpeg"],"-y","-i",mp3,"-ar","24000","-ac","1","-c:a","pcm_s16le",raw],log)
+    elif mode=="espeak":
+        run([c["espeak"],"-v","hi","-b","1","-s","155","-p","58" if scene["speaker"]=="Aman" else "37","-w",raw,"-f",line],log)
+    else:raise ValueError("tts_mode must be edge or espeak")
+
+def mouth_envelope(path,fps,count):
+    # RMS of the exact padded/time-stretched speech track used in the video.
+    with wave.open(str(path),"rb") as w:
+        if w.getsampwidth()!=2 or w.getnchannels()!=1:raise ValueError("Expected mono PCM16")
+        rate=w.getframerate();samples=array.array("h",w.readframes(w.getnframes()))
+    if sys.byteorder!="little":samples.byteswap()
+    levels=[]
+    for i in range(count):
+        chunk=samples[round(i*rate/fps):round((i+1)*rate/fps)]
+        rms=math.sqrt(sum(x*x for x in chunk)/max(1,len(chunk)))
+        levels.append(rms)
+    peak=max(levels,default=0)
+    return [round(min(1,max(0,(x-max(70,peak*.035))/max(100,peak*.55))),3) for x in levels]
+
+def render(c,smoke=False,preview=False):
+    for k in ("blender","ffmpeg","ffprobe")+(("espeak",) if not smoke and c.get("tts_mode")=="espeak" else ()):
         if not shutil.which(c[k]) and not Path(c[k]).is_file():raise RuntimeError(f"Cannot find {k}: edit config.json")
-    e=validate(read(ROOT/"episodes.json")[0]) if smoke else choose(c)
+    e=validate(read(ROOT/"episodes.json")[0]) if smoke or preview else choose(c)
     uid=datetime.now().strftime("%Y%m%d-%H%M%S")+"-"+uuid.uuid4().hex[:6]
     d=OUT/uid; d.mkdir(parents=True)
-    sec=2 if smoke else int(c["scene_seconds"]);fps=4 if smoke else int(c["render_fps"])
+    sec=2 if smoke else int(c["scene_seconds"]);fps=4 if smoke else min(12,int(c["render_fps"])) if preview else int(c["render_fps"])
     if not 5<=int(c["scene_seconds"])<=9 or not 4<=int(c["render_fps"])<=24:raise ValueError("scene_seconds 5–9; render_fps 4–24")
-    width,height=(270,480) if smoke else (int(c["render_width"]),int(c["render_height"]))
+    width,height=(270,480) if smoke else (540,960) if preview else (int(c["render_width"]),int(c["render_height"]))
     if width*16!=height*9 or width%2 or height%2:raise ValueError("Render dimensions must be even and 9:16")
-    job={"episode":e,"fps":fps,"scene_seconds":sec,"width":width,"height":height,"engine":c["render_engine"]}
-    m={"id":uid,"episode":e,"state":"rendering","smoke":smoke};save(d/"manifest.json",m);save(d/"job.json",job)
+    job={"episode":e,"fps":fps,"scene_seconds":sec,"width":width,"height":height,"engine":"BLENDER_WORKBENCH" if smoke else c["render_engine"]}
+    m={"id":uid,"episode":e,"state":"rendering","smoke":bool(smoke or preview)};save(d/"manifest.json",m);save(d/"job.json",job)
     try:
         for i,s in enumerate(e["scenes"]):
             raw=d/f"voice{i}.wav";line=d/f"line{i}.txt";line.write_text(s["line"],encoding="utf-8")
             if smoke:silent(raw,.6)
             else:
-                run([c["espeak"],"-v","hi","-b","1","-s","155","-p","58" if s["speaker"]=="Aman" else "37","-w",raw,"-f",line],d/"audio.log")
+                speech(c,s,raw,line,d/"audio.log")
             spoken=duration(raw,c)
             speed=max(1.0,spoken/(sec-.65))
             if speed>1.35:raise RuntimeError(f"Scene {i+1} line too long ({spoken:.1f}s). Shorten dialogue in episodes.json or increase scene_seconds.")
@@ -89,6 +128,8 @@ def render(c,smoke=False):
             run([c["ffmpeg"],"-y","-i",raw,"-af",f"atempo={speed:.5f},adelay=250:all=1,apad,atrim=duration={sec}","-ar","24000","-ac","1",d/f"slot{i}.wav"],d/"audio.log")
         (d/"concat.txt").write_text("".join(f"file 'slot{i}.wav'\n" for i in range(4)))
         run([c["ffmpeg"],"-y","-f","concat","-safe","0","-i","concat.txt","-c:a","pcm_s16le","speech.wav"],d/"audio.log",d)
+        job["mouth"]=[mouth_envelope(d/f"slot{i}.wav",fps,fps*sec) for i in range(4)]
+        save(d/"job.json",job)
         tone(d/"pop.wav")
         # Roman Hindi captions: safe margin and high contrast.
         lines=["[Script Info]","ScriptType: v4.00+","PlayResX: 1080","PlayResY: 1920","WrapStyle: 0","[V4+ Styles]","Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding","Style: Default,Arial,65,&H00FFFFFF,&H000000FF,&H00191919,&H80000000,-1,0,0,0,100,100,0,0,1,5,1,2,100,100,290,1","[Events]","Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"]
@@ -102,7 +143,7 @@ def render(c,smoke=False):
         # Captions scale to output resolution; dialogue/SFX mixed with clipping protection.
         vf=f"scale={w}:{h}:flags=lanczos,setsar=1,fps=30,subtitles=captions.ass"
         delay=int((4*sec-.38)*1000)
-        run([c["ffmpeg"],"-y","-framerate",str(fps),"-start_number","1","-i","frame_%04d.png","-i","speech.wav","-i","pop.wav","-filter_complex",f"[1:a]volume=0.95[v];[2:a]adelay={delay}:all=1[p];[v][p]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.9[a]","-vf",vf,"-map","0:v","-map","[a]","-c:v","libx264","-pix_fmt","yuv420p","-preset","fast","-crf","22","-c:a","aac","-b:a","128k","-t",str(4*sec),"short.mp4"],d/"edit.log",d)
+        run([c["ffmpeg"],"-y","-framerate",str(fps),"-start_number","1","-i","frame_%04d.png","-i","speech.wav","-i","pop.wav","-filter_complex",f"[1:a]volume=0.95[v];[2:a]adelay={delay}:all=1[p];[v][p]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.9[a]","-vf",vf,"-map","0:v","-map","[a]","-c:v","libx264","-pix_fmt","yuv420p","-preset","fast","-crf","18","-c:a","aac","-b:a","128k","-t",str(4*sec),"short.mp4"],d/"edit.log",d)
         info=probe(d/"short.mp4",c)
         v=next(x for x in info["streams"] if x["codec_type"]=="video")
         assert (v["width"],v["height"])==(w,h) and any(x["codec_type"]=="audio" for x in info["streams"])
@@ -111,7 +152,7 @@ def render(c,smoke=False):
         save(d/"manifest.json",m)
         # Save editable .blend, voice files, captions and video; discard render intermediates.
         for p in d.glob("frame_*.png"):p.unlink()
-        return {"job_id":uid,"title":e["title"],"video":m["video"],"duration":m["duration"],"auto_upload":bool(c["auto_upload"] and not smoke)}
+        return {"job_id":uid,"title":e["title"],"video":m["video"],"duration":m["duration"],"auto_upload":bool(c["auto_upload"] and not smoke and not preview)}
     except Exception as ex:
         m.update(state="failed",error=str(ex));save(d/"manifest.json",m);raise
 SCOPES=["https://www.googleapis.com/auth/youtube.upload","https://www.googleapis.com/auth/youtube.readonly"]
@@ -176,7 +217,7 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(500,{"error":str(e),"hint":"Check the output folder logs; do not retry ambiguous uploads."})
         finally:LOCK.release()
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument("command",choices=["init","serve","auth","smoke","render","upload"]);parser.add_argument("job_id",nargs="?");a=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument("command",choices=["init","serve","auth","smoke","preview","render","upload","voice-test"]);parser.add_argument("job_id",nargs="?");a=parser.parse_args()
     if a.command=="init":init();return
     c=cfg()
     if a.command=="serve":
@@ -184,6 +225,12 @@ def main():
         ThreadingHTTPServer(("127.0.0.1",c["port"]),Handler).serve_forever()
     elif a.command=="auth":
         i,n=channel(youtube(True));print(f"Authorized channel: {n}\nChannel ID: {i}\nCopy ID to config.json.")
+    elif a.command=="voice-test":
+        d=ROOT/"output"/"voice-test";d.mkdir(parents=True,exist_ok=True)
+        for i,scene in enumerate(read(ROOT/"episodes.json")[0]["scenes"][:2]):
+            line=d/f"line{i}.txt";line.write_text(scene["line"],encoding="utf-8")
+            speech(c,scene,d/f"voice{i}.wav",line,d/"audio.log")
+        print("Listen to the two WAV files in",d)
     elif a.command=="upload":print(json.dumps(upload(c,a.job_id),ensure_ascii=False))
-    else:print(json.dumps(render(c,a.command=="smoke"),ensure_ascii=False))
+    else:print(json.dumps(render(c,a.command=="smoke",a.command=="preview"),ensure_ascii=False))
 if __name__=="__main__":main()
