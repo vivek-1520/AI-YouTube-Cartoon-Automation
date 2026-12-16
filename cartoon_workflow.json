@@ -1,0 +1,137 @@
+{
+  "name": "Zero Budget Hindi 3D Cartoon Factory",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "4d8fa05d-1169-4740-adaa-ddd1f3f0c3c8",
+      "name": "Manual test",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 10
+            }
+          ]
+        }
+      },
+      "id": "cff8f325-f081-40c1-b765-89820e534960",
+      "name": "Daily at 10 AM IST",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/render",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Cartoon-Key",
+              "value": "REPLACE_WITH_LOCAL_CARTOON_KEY"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{}",
+        "options": {
+          "timeout": 10800000
+        }
+      },
+      "id": "f84cfa21-06bd-4b7c-81b2-1f3a8b87594d",
+      "name": "Generate story + Hindi audio + Blender + FFmpeg",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        288,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8765/upload",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Cartoon-Key",
+              "value": "REPLACE_WITH_LOCAL_CARTOON_KEY"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ \"job_id\": $json.job_id }) }}",
+        "options": {
+          "timeout": 10800000
+        }
+      },
+      "id": "895c36fc-a8c0-4e1d-8e1e-def3ffc679eb",
+      "name": "Upload privately if enabled",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        576,
+        80
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual test": {
+      "main": [
+        [
+          {
+            "node": "Generate story + Hindi audio + Blender + FFmpeg",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Daily at 10 AM IST": {
+      "main": [
+        [
+          {
+            "node": "Generate story + Hindi audio + Blender + FFmpeg",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate story + Hindi audio + Blender + FFmpeg": {
+      "main": [
+        [
+          {
+            "node": "Upload privately if enabled",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timezone": "Asia/Kolkata"
+  },
+  "nodeGroups": [],
+  "tags": []
+}
